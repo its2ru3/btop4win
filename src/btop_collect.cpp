@@ -1876,6 +1876,12 @@ namespace Proc {
 		}
 	}
 
+	//* Replace the 8 byte tree glyph at the end of a prefix
+	//? Hidden rows (inside a collapsed sub-tree or filtered out) never get a prefix generated, so it can be empty
+	void set_prefix_tail(string& prefix, const string& tail) {
+		if (prefix.size() >= 8) prefix.replace(prefix.size() - 8, 8, tail);
+	}
+
 	//* Generate process tree list
 	void _tree_gen(proc_info& cur_proc, vector<proc_info>& in_procs, vector<tree_proc>& out_procs, int cur_depth, const bool collapsed, const string& filter, bool found=false, const bool no_update=false, const bool should_filter=false) {
 		auto cur_pos = out_procs.size();
@@ -1954,7 +1960,7 @@ namespace Proc {
 
 		//? Add tree terminator symbol if it's the last child in a sub-tree
 		if (children > 0 and not out_procs.back().children.back().entry.get().prefix.ends_with("]─"))
-			out_procs.back().children.back().entry.get().prefix.replace(out_procs.back().children.back().entry.get().prefix.size() - 8, 8, " └─ ");
+			set_prefix_tail(out_procs.back().children.back().entry.get().prefix, " └─ ");
 
 		//? Add collapse/expand symbols if process have any children
 		out_procs.at(cur_pos).entry.get().prefix = " │ "s * cur_depth + (children > 0 ? (cur_proc.collapsed ? "[+]─" : "[-]─") : " ├─ ");
@@ -2189,6 +2195,11 @@ namespace Proc {
 
 				new_proc.threads = pe.cntThreads;
 
+				//? Reset values that tree view adds collapsed children into each update, otherwise they keep growing (issue #54)
+				new_proc.mem = 0;
+				new_proc.cpu_p = 0.0;
+				new_proc.cpu_c = 0.0;
+
 				uint64_t cpu_t = 0;
 				if (pHandle.valid) {
 					//? Process memory
@@ -2402,11 +2413,11 @@ namespace Proc {
 
 			//? Add tree begin symbol to first item if childless
 			if (tree_procs.front().children.empty())
-				tree_procs.front().entry.get().prefix.replace(tree_procs.front().entry.get().prefix.size() - 8, 8, " ┌─ ");
+				set_prefix_tail(tree_procs.front().entry.get().prefix, " ┌─ ");
 			
 			//? Add tree terminator symbol to last item if childless
 			if (tree_procs.back().children.empty())
-				tree_procs.back().entry.get().prefix.replace(tree_procs.back().entry.get().prefix.size() - 8, 8, " └─ ");
+				set_prefix_tail(tree_procs.back().entry.get().prefix, " └─ ");
 
 			//? Final sort based on tree index
 			rng::sort(out_vec, rng::less{}, & proc_info::tree_index);
