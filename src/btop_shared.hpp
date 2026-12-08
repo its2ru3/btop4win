@@ -257,6 +257,9 @@ namespace Proc {
 		string user = "";
 		uint64_t mem = 0;
 		double cpu_p = 0.0, cpu_c = 0.0;
+		//? Own values from the last full update, parent totals are rebuilt from these (collapse/expand)
+		uint64_t mem_own = 0;
+		double cpu_p_own = 0.0, cpu_c_own = 0.0;
 		char state = '0';
 		uint64_t ppid = 0, cpu_s = 0, cpu_t = 0, p_nice = 0;
 		string prefix = "";

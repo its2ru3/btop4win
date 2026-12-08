@@ -378,7 +378,7 @@ namespace Input {
 					auto& pid = Config::getI("selected_pid");
 					if (key == "+" or key == "space") Proc::expand = pid;
 					if (key == "-" or key == "space") Proc::collapse = pid;
-					no_update = false;
+					//? No new reading on collapse/expand: the tree is rebuilt from the last tick's values
 				}
 				else if (is_in(key, "t", kill_key) and (Config::getB("show_detailed") or Config::getI("selected_pid") > 0 or not Config::getS("selected_name").empty())) {
 					atomic_wait(Runner::active);

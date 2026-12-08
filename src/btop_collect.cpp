@@ -1316,7 +1316,7 @@ namespace Cpu {
 		cpu_old.at("totals") = totals;
 
 		//? Total usage of cpu
-		cpu.cpu_percent.at("total").push_back(clamp(cpu_total / Shared::coreCount, 0ll, 100ll));
+		cpu.cpu_percent.at("total").push_back(clamp((long long)round((double)cpu_total / Shared::coreCount), 0ll, 100ll));
 
 		//? Reduce size if there are more values than needed for graph
 		while (cmp_greater(cpu.cpu_percent.at("total").size(), width * 2)) cpu.cpu_percent.at("total").pop_front();
@@ -1935,6 +1935,11 @@ namespace Proc {
 		}
 
 		//? Recursive iteration over all children
+		//? Start from own values every pass, children are added below (keeps repeated passes from accumulating)
+		cur_proc.mem = cur_proc.mem_own;
+		cur_proc.cpu_p = cur_proc.cpu_p_own;
+		cur_proc.cpu_c = cur_proc.cpu_c_own;
+
 		int children = 0;
 		for (auto& p : rng::equal_range(in_procs, cur_proc.pid, rng::less{}, &proc_info::ppid)) {
 			if (collapsed and not filtering) {
@@ -1944,13 +1949,13 @@ namespace Proc {
 			
 			_tree_gen(p, in_procs, out_procs.back().children, cur_depth + 1, (collapsed or cur_proc.collapsed), filter, found, no_update, should_filter);
 			
-			if (not no_update and not filtering and (collapsed or cur_proc.collapsed)) {
+			if (not filtering and (collapsed or cur_proc.collapsed)) {
 				//auto& parent = cur_proc;
 				cur_proc.cpu_p += p.cpu_p;
 				cur_proc.cpu_c += p.cpu_c;
 				cur_proc.mem += p.mem;
 				cur_proc.threads += p.threads;
-				filter_found++;
+				if (not no_update) filter_found++;
 				p.filtered = true;
 			}
 		}
@@ -2281,6 +2286,12 @@ namespace Proc {
 				redraw = true;
 			}
 
+			//? Keep each process's own values, tree view adds collapsed children on top of them
+			for (auto& p : current_procs) {
+				p.mem_own = p.mem;
+				p.cpu_p_own = p.cpu_p;
+				p.cpu_c_own = p.cpu_c;
+			}
 			old_cputimes = cputimes;
 		}
 		
@@ -2372,7 +2383,7 @@ namespace Proc {
 		}
 
 		//* Generate tree view if enabled
-		if (tree and not services and (not no_update or should_filter or sorted_change)) {
+		if (tree and not services and (not no_update or should_filter or sorted_change or collapse != -1 or expand != -1)) {
 			bool locate_selection = false;
 			if (auto find_pid = (collapse != -1 ? collapse : expand); find_pid != -1) {
 				auto collapser = rng::find(out_vec, find_pid, &proc_info::pid);
