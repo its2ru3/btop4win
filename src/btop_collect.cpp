@@ -2089,8 +2089,8 @@ namespace Proc {
 
 			//? Get cpu total times
 			if (FILETIME idle, kernel, user; GetSystemTimes(&idle, &kernel, &user)) {
+				//? Kernel time includes idle time, so kernel + user is total capacity of all cores (not only busy time)
 				cputimes	= ULARGE_INTEGER{ kernel.dwLowDateTime, kernel.dwHighDateTime }.QuadPart
-							- ULARGE_INTEGER{ idle.dwLowDateTime, idle.dwHighDateTime }.QuadPart
 							+ ULARGE_INTEGER{ user.dwLowDateTime, user.dwHighDateTime }.QuadPart;
 			}
 			else {
@@ -2251,7 +2251,7 @@ namespace Proc {
 					if (new_proc.cpu_t == 0) new_proc.cpu_t = cpu_t;
 					
 					//? Process cpu usage since last update
-					new_proc.cpu_p = clamp(round(cmult * 100 * (cpu_t - new_proc.cpu_t) / max((uint64_t)1, cputimes - old_cputimes)) / 10.0, 0.0, 100.0 * Shared::coreCount);
+					new_proc.cpu_p = clamp(round(cmult * 1000.0 * (double)(cpu_t - new_proc.cpu_t) / (double)max((uint64_t)1, cputimes - old_cputimes)) / 10.0, 0.0, 100.0 * Shared::coreCount);
 
 					//? Process cumulative cpu usage since process start
 					new_proc.cpu_c = (double)cpu_t / max(1ull, systime - new_proc.cpu_s);
