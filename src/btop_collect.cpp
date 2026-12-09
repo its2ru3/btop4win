@@ -719,7 +719,17 @@ namespace Proc {
 	vector<size_t> WMI_requests;
 	robin_hood::unordered_flat_map<size_t, WMIEntry> WMIList;
 	robin_hood::unordered_flat_map<string, WMISvcEntry> WMISvcList;
+	//? Total cpu capacity (GetSystemTimes kernel+user) sampled around the last process query, same window as WMIList
+	uint64_t WMIcputimes = 0;
 	std::mutex WMImutex;
+
+	//? Total cpu capacity from GetSystemTimes, same units as WMI KernelModeTime/UserModeTime (100 ns)
+	uint64_t get_cpu_capacity() {
+		FILETIME idle, kernel, user;
+		if (not GetSystemTimes(&idle, &kernel, &user)) return 0;
+		return ULARGE_INTEGER{ kernel.dwLowDateTime, kernel.dwHighDateTime }.QuadPart
+			+ ULARGE_INTEGER{ user.dwLowDateTime, user.dwHighDateTime }.QuadPart;
+	}
 
 	//? WMI thread, collects process/service information once every second to augment missing information from the standard WIN32 API methods
 	void WMICollect() {
@@ -737,6 +747,7 @@ namespace Proc {
 
 			//* Processes
 			{
+				const uint64_t cap_start = get_cpu_capacity();
 				Shared::WbemEnumerator WMI;
 				robin_hood::unordered_flat_map<size_t, WMIEntry> newWMIList = WMIList;
 				auto& Q = QProc;
@@ -826,8 +837,11 @@ namespace Proc {
 						it++;
 				}
 
+				const uint64_t cap_end = get_cpu_capacity();
 				const std::lock_guard<std::mutex> lck(Proc::WMImutex);
 				Proc::WMIList.swap(newWMIList);
+				//? Average of before and after the query, so the capacity matches the middle of the process sample (skew fix)
+				Proc::WMIcputimes = (cap_start + cap_end) / 2;
 			}
 				
 			//* Services
@@ -2092,15 +2106,8 @@ namespace Proc {
 			should_filter = true;
 			totalMem = Mem::get_totalMem();
 
-			//? Get cpu total times
-			if (FILETIME idle, kernel, user; GetSystemTimes(&idle, &kernel, &user)) {
-				//? Kernel time includes idle time, so kernel + user is total capacity of all cores (not only busy time)
-				cputimes	= ULARGE_INTEGER{ kernel.dwLowDateTime, kernel.dwHighDateTime }.QuadPart
-							+ ULARGE_INTEGER{ user.dwLowDateTime, user.dwHighDateTime }.QuadPart;
-			}
-			else {
-				throw std::runtime_error("Proc::collect() -> GetSystemTimes() failed!");
-			}
+			//? Capacity comes from the same WMI snapshot as the process times (lock held above)
+			cputimes = WMIcputimes;
 			
 			//? Iterate over all processes
 			found.clear();
@@ -2127,9 +2134,7 @@ namespace Proc {
 
 				const size_t pid = pe.th32ProcessID;
 				if (pid == 0) continue;
-				HandleWrapper pHandle(OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pe.th32ProcessID));
 				const bool hasWMI = WMIList.contains(pid);
-				bool wmi_request = (not hasWMI and not Proc::WMI_running);
 				
 				found.push_back(pid);
 
@@ -2146,6 +2151,7 @@ namespace Proc {
 
 				//? Cache values that shouldn't change
 				if (no_cache or (hasWMI and not new_proc.WMI)) {
+					HandleWrapper pHandle(OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid));
 					new_proc.name = bstr2str(pe.szExeFile);
 					new_proc.ppid = pe.th32ParentProcessID;
 
@@ -2206,32 +2212,14 @@ namespace Proc {
 				new_proc.cpu_c = 0.0;
 
 				uint64_t cpu_t = 0;
-				if (pHandle.valid) {
-					//? Process memory
-					if (PROCESS_MEMORY_COUNTERS_EX pmem; GetProcessMemoryInfo(pHandle(), (PROCESS_MEMORY_COUNTERS *)&pmem, sizeof(PROCESS_MEMORY_COUNTERS_EX))) {
-						new_proc.mem = pmem.PrivateUsage;
-					}
-					
-					//? Process cpu stats
-					if (FILETIME createT, exitT, kernelT, userT; GetProcessTimes(pHandle(), &createT, &exitT, &kernelT, &userT)) {
-						new_proc.cpu_s = ULARGE_INTEGER{ createT.dwLowDateTime, createT.dwHighDateTime }.QuadPart;
-						cpu_t = ULARGE_INTEGER{ kernelT.dwLowDateTime, kernelT.dwHighDateTime }.QuadPart + ULARGE_INTEGER{ userT.dwLowDateTime, userT.dwHighDateTime }.QuadPart;
-					}
-				}
-
-				//? Process memory fallback to background WMI thread
-				if (new_proc.mem == 0 and hasWMI) {
+				//? Memory, cpu times and start time from the WMI snapshot, the process itself is not opened here
+				if (hasWMI) {
 					new_proc.mem = _wtoi64(WMIList.at(pid).PrivateMemory);
-					wmi_request = true;
-				}
 
-				//? Process cpu stats fallback to background WMI thread, will be inacurate when update timer is lower than 1 second
-				if ((cpu_t == 0 or new_proc.cpu_s == 0) and hasWMI) {
-
-					//? Convert process creation CIM_DATETIME to FILETIME, (less accurate than GetProcessTimes() due to loss of microsecond count)
+					//? Start time: CIM_DATETIME is local time with a UTC offset (yyyymmddHHMMSS.mmmmmm+UUU), convert to UTC FILETIME
 					if (new_proc.cpu_s == 0) {
 						const string strdate = bstr2str(WMIList.at(pid).CreationDate);
-						if (strdate.size() > 18) {
+						if (strdate.size() >= 25) {
 							SYSTEMTIME t = { 0 };
 							t.wYear = stoi(strdate.substr(0, 4));
 							t.wMonth = stoi(strdate.substr(4, 2));
@@ -2241,15 +2229,14 @@ namespace Proc {
 							t.wSecond = stoi(strdate.substr(12, 2));
 							t.wMilliseconds = stoi(strdate.substr(15, 3));
 							ULARGE_INTEGER ft;
-							if (SystemTimeToFileTime(&t, (LPFILETIME)&ft))
-								new_proc.cpu_s = ft.QuadPart;
+							if (SystemTimeToFileTime(&t, (LPFILETIME)&ft)) {
+								const long long offset_min = stoll(strdate.substr(22, 3)) * (strdate[21] == '-' ? -1 : 1);
+								new_proc.cpu_s = static_cast<uint64_t>(static_cast<long long>(ft.QuadPart) - offset_min * 600000000ll);
+							}
 						}
 					}
 
-					//? Process cpu times
 					cpu_t = _wtoi64(WMIList.at(pid).KernelModeTime) + _wtoi64(WMIList.at(pid).UserModeTime);
-
-					wmi_request = true;
 				}
 				
 				if (cpu_t != 0) {
@@ -2269,7 +2256,7 @@ namespace Proc {
 					got_detailed = true;
 				}
 
-				if (wmi_request) Proc::WMI_requests.push_back(pid);
+				Proc::WMI_requests.push_back(pid);
 
 			} while (Process32Next(pSnap(), &pe));
 
